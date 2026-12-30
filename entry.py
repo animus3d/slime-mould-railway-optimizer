@@ -39,14 +39,10 @@ def policy(people, peaks):
     return target, aim, budget
 
 
-def metrics(points, edges, count, scale):
-    a, b = edges.T
-    lengths = np.linalg.norm(points[a]-points[b], axis=1)
-    graph = csr_matrix((lengths, (a, b)), shape=(len(points), len(points)))
-    d = dijkstra(graph, directed=False, indices=np.arange(count))[:, :count]
-    detour = (d*scale).sum()
-    # Prune the uncounted spur forest before measuring bridge exposure.
+def core_graph(points, edges, count):
+    """Strip the access branches that do not connect any pair of peaks."""
     g = nx.Graph()
+    g.add_nodes_from(range(len(points)))
     g.add_edges_from(edges)
     leaves = [i for i in g if i >= count and g.degree(i) < 2]
     while leaves:
@@ -55,6 +51,16 @@ def metrics(points, edges, count, scale):
             if v >= count and g.degree(v) == 2:
                 leaves.append(v)
         g.remove_node(u)
+    return g
+
+
+def metrics(points, edges, count, scale):
+    a, b = edges.T
+    lengths = np.linalg.norm(points[a]-points[b], axis=1)
+    graph = csr_matrix((lengths, (a, b)), shape=(len(points), len(points)))
+    d = dijkstra(graph, directed=False, indices=np.arange(count))[:, :count]
+    detour = (d*scale).sum()
+    g = core_graph(points, edges, count)
     vulnerable = sum(np.linalg.norm(points[a]-points[b]) for a, b in nx.bridges(g))
     return lengths.sum(), detour, vulnerable
 
@@ -160,6 +166,22 @@ def design(city):
     for i, (_, pts, links) in enumerate(sorted(candidates, key=lambda x: x[0])[:2]):
         links = prune(pts, links, people, count, target, aim, budget, scale, marginal)
         pts, links = align(pts, links, people, count, target, marginal, aim, restart=i+1)
+        candidates.append((evaluate(pts, links), pts, links))
+    _, pts, links = min(candidates, key=lambda x: x[0])
+    if budget > .1 and metrics(pts, links, count, scale)[1] < aim - .02:
+        # A second search spends extra slack on routes through dense neighbourhoods.
+        reward = np.minimum(.28, .16*people[:, 2]/marginal)
+        for edges in backbone(peaks, people, reward, aim+.024, budget*1.09):
+            pts, links = junctions(peaks, edges, aim-.016, budget*1.09+.002, scale)
+            pts, links = align(pts, links, people, count, target, marginal, aim)
+            candidates.append((evaluate(pts, links), pts, links))
+    for restart in range(3, 7):
+        _, pts, links = min(candidates, key=lambda x: x[0])
+        g = core_graph(pts, links, count)
+        index = {u: i for i, u in enumerate(g)}
+        pts = pts[list(g)]
+        links = np.array([(index[u], index[v]) for u, v in g.edges])
+        pts, links = align(pts, links, people, count, target, marginal, aim, restart)
         candidates.append((evaluate(pts, links), pts, links))
     _, pts, links = min(candidates, key=lambda x: x[0])
     return {"nodes": pts.tolist(), "links": links.tolist(), "peaks": list(range(count))}

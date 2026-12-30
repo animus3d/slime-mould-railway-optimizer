@@ -331,16 +331,21 @@ def align(points, edges, people, count, target, marginal, aim, restart=0):
     people, offsets = grid(people)
     priority = np.argsort(-people[:, 2])
     priority = priority[:np.searchsorted(np.cumsum(people[priority, 2]), min(.98, target+.14))+1]
-    price = (.17 if restart else .25) / marginal
+    regrow = restart >= 3
+    price = (.125 if regrow else .17 if restart else .25) / marginal
     best = None
     for i in range(18 if restart else 24):
         detour, load = flow(points, edges, count)
-        cost = load * np.clip(340 + (detour-aim)*14000, 30, 1500)
-        t = .039 * .73**i if restart else .15 * .82**i
+        if regrow:
+            cost = load * np.clip(170 + (detour-aim)*12000, 20, 1500)
+            t, decay = .055 * .785**i, .785
+        else:
+            cost = load * np.clip(340 + (detour-aim)*14000, 30, 1500)
+            t, decay = (.039 * .73**i if restart else .15 * .82**i), .82
         points, edges, length, served = tune(
             points, edges, cost, count, people, offsets, priority, target,
-            price, t, t*.82, 105000, 121+i+1000*restart)
-        price *= np.exp(np.clip((target - served)*12, -.35, .28))
+            price, t, t*decay, 105000, 121+i+1000*restart)
+        price *= np.exp(np.clip((target - served)*(11 if regrow else 12), -.35, .21 if regrow else .28))
         if served >= target - .0001:
             if best is None or length < best[0]:
                 best = length, points, edges
