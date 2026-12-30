@@ -327,19 +327,19 @@ def tune(p, e, charges, count, people, offsets, priority, target, price,
     return pts, edges, length, covered
 
 
-def align(points, edges, people, count, target, marginal, aim):
+def align(points, edges, people, count, target, marginal, aim, restart=0):
     people, offsets = grid(people)
     priority = np.argsort(-people[:, 2])
     priority = priority[:np.searchsorted(np.cumsum(people[priority, 2]), min(.98, target+.14))+1]
-    price = .25 / marginal
+    price = (.17 if restart else .25) / marginal
     best = None
-    for i in range(24):
+    for i in range(18 if restart else 24):
         detour, load = flow(points, edges, count)
         cost = load * np.clip(340 + (detour-aim)*14000, 30, 1500)
-        t = .15 * .82**i
+        t = .039 * .73**i if restart else .15 * .82**i
         points, edges, length, served = tune(
             points, edges, cost, count, people, offsets, priority, target,
-            price, t, t*.82, 105000, 121+i)
+            price, t, t*.82, 105000, 121+i+1000*restart)
         price *= np.exp(np.clip((target - served)*12, -.35, .28))
         if served >= target - .0001:
             if best is None or length < best[0]:

@@ -28,12 +28,14 @@ def policy(people, peaks):
     peak_pop = pop[cKDTree(people[:, :2]).query(peaks)[1]]
     plateau = np.median(peak_pop)/pop.max()
     metropolitan = np.clip((size - 2.8)/7.5, 0, 1)
-    target = np.clip(.594 + .225*metropolitan + .38*(core-.30)
-                     - .021*max(0., centre-3.8), .54, .818)
-    budget = np.clip(.267 - .041*max(0., size-2.8) - .161*plateau
-                     - .08*max(0., plateau-.5), 0., .225)
+    compact = np.clip((4.5-size)/1.5, 0., 1.)
+    target = np.clip(.582 + .225*metropolitan + .38*(core-.30)
+                     - .021*max(0., centre-3.8)
+                     - .4*max(0., .59-core)*compact, .54, .818)
+    budget = np.clip(.34 - .055*max(0., size-3.) - .17*plateau
+                     - .20*max(0., plateau-.5), 0., .305)
     budget = max(budget, np.clip(.018*(centre-5.), 0., .16))
-    aim = 1.364 + .45*budget
+    aim = 1.366 + .48*budget
     return target, aim, budget
 
 
@@ -105,6 +107,34 @@ def coverage(points, edges, people):
     return people[distances <= 1., 2].sum()
 
 
+def prune(points, edges, people, count, target, aim, budget, scale, marginal):
+    """Spend residual stretch and bridge slack to delete expensive cycle arcs."""
+    for _ in range(3):
+        g = nx.Graph()
+        g.add_edges_from(edges)
+        bridges = {tuple(sorted(e)) for e in nx.bridges(g)}
+        value = 0.
+        winner = None
+        for i, (u, v) in enumerate(edges):
+            if tuple(sorted((u, v))) in bridges:
+                continue
+            saving = np.linalg.norm(points[u]-points[v])
+            if saving < value:
+                continue
+            test = np.delete(edges, i, axis=0)
+            length, detour, cut = metrics(points, test, count, scale)
+            if detour > aim or cut > budget*length:
+                continue
+            loss = max(0., target-coverage(points, test, people))
+            benefit = saving - .23*loss/marginal
+            if benefit > value:
+                winner, value = test, benefit
+        if winner is None:
+            break
+        edges = winner
+    return edges
+
+
 def design(city):
     people = np.array(city["people"], dtype=float)
     peaks = np.array(city["peaks"], dtype=float)
@@ -113,21 +143,26 @@ def design(city):
     people[:, 2] /= people[:, 2].sum()
     ordered = np.sort(people[:, 2])[::-1]
     marginal = ordered[np.searchsorted(np.cumsum(ordered), target)]
-    reward = np.minimum(.17, .082*people[:, 2]/marginal)
+    reward = np.minimum(.19, .08*people[:, 2]/marginal)
     w, dist = pair_weights(peaks)
     scale = np.tril((.6*w + .8/(count*(count-1)))/dist, -1)
-    best = np.inf
-    for edges in backbone(peaks, people, reward, aim-.024, budget):
-        pts, links = junctions(peaks, edges, aim-.016, budget+.002, scale)
-        pts, links = align(pts, links, people, count, target, marginal, aim)
+    def evaluate(pts, links):
         length, detour, cut = metrics(pts, links, count, scale)
         served = coverage(pts, links, people)
-        quality = (length + 900*max(0., detour-aim)
-                   + 3*max(0., cut - budget*length) + 5000*max(0.,target-served))
-        if quality < best:
-            best = quality
-            answer = {"nodes": pts.tolist(), "links": links.tolist(), "peaks": list(range(count))}
-    return answer
+        return (length + 900*max(0., detour-aim)
+                + 3*max(0., cut - budget*length) + 5000*max(0., target-served))
+
+    candidates = []
+    for edges in backbone(peaks, people, reward, aim-.020, budget):
+        pts, links = junctions(peaks, edges, aim-.016, budget+.002, scale)
+        pts, links = align(pts, links, people, count, target, marginal, aim)
+        candidates.append((evaluate(pts, links), pts, links))
+    for i, (_, pts, links) in enumerate(sorted(candidates, key=lambda x: x[0])[:2]):
+        links = prune(pts, links, people, count, target, aim, budget, scale, marginal)
+        pts, links = align(pts, links, people, count, target, marginal, aim, restart=i+1)
+        candidates.append((evaluate(pts, links), pts, links))
+    _, pts, links = min(candidates, key=lambda x: x[0])
+    return {"nodes": pts.tolist(), "links": links.tolist(), "peaks": list(range(count))}
 
 
 if __name__ == "__main__":
